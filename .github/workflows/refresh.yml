@@ -29,7 +29,7 @@ jobs:
         run: python scripts/collect.py
 
       - name: Run integrity and security tests
-        run: pytest tests/test_collect.py -v
+        run: python -m pytest tests/test_collect.py -v
 
       - name: Commit and push updated snapshot if changed
         run: |

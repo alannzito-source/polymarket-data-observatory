@@ -1,0 +1,14 @@
+{
+  "generated_at_utc": null,
+  "refresh_schedule": "3x/dia",
+  "mode": "awaiting-first-collection",
+  "stats": {
+    "total_markets": 0,
+    "total_volume_24h": 0.0,
+    "total_liquidity": 0.0,
+    "trending_count": 0,
+    "avg_spread": 0.0
+  },
+  "tags": [],
+  "markets": []
+}

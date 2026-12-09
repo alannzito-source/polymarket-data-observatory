@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,10 +30,58 @@ CLOB_BASE = "https://clob.polymarket.com"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 SNAPSHOT_PATH = ROOT_DIR / "docs" / "data" / "snapshot.json"
 
-MAX_MARKETS = 100
+MAX_MARKETS = 150
+MAX_MARKETS_PER_EVENT = 6
 HISTORY_TOP_N = 30
 HISTORY_BUDGET_SECONDS = 16.0
 SPREAD_MIDPOINT_THRESHOLD = 0.10
+
+NOISY_TAG_EXACT = frozenset({
+    "parent-for-derivative",
+    "recurring",
+    "hide-from-new",
+    "featured",
+    "new",
+    "main-election",
+    "hit-price",
+    "ornn",
+    "ceo",
+    "neg-risk",
+})
+
+NOISY_TAG_PREFIXES = ("earn-", "rewards")
+
+COUNTRY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (code, re.compile(pattern, re.IGNORECASE))
+    for code, pattern in (
+        ("840", r"\b(us|u\.s\.|usa|united states|fed|fomc|trump|democratic|republican|senate|congress|presidential|american|nvidia)\b"),
+        ("076", r"\b(brazil|brasil|lula|bolsonaro|copom|bovespa)\b"),
+        ("250", r"\b(france|french|macron|le pen|paris)\b"),
+        ("156", r"\b(china|chinese|xi jinping|\bxi\b|beijing|shanghai)\b"),
+        ("376", r"\b(israel|israeli|gaza|netanyahu|idf)\b"),
+        ("364", r"\b(iran|iranian|tehran|khamenei)\b"),
+        ("688", r"\b(serbia|serbian|belgrade|vucic)\b"),
+        ("826", r"\b(uk|britain|british|england|arsenal|premier league|starmer|london|boe)\b"),
+        ("724", r"\b(spain|spanish|real madrid|barcelona|madrid|sanchez)\b"),
+        ("643", r"\b(russia|russian|putin|moscow|kremlin)\b"),
+        ("804", r"\b(ukraine|ukrainian|zelensky|kyiv)\b"),
+        ("276", r"\b(germany|german|bundesliga|bayern|berlin|scholz|merz)\b"),
+        ("392", r"\b(japan|japanese|boj|tokyo)\b"),
+        ("124", r"\b(canada|canadian|ottawa|carney|trudeau)\b"),
+        ("356", r"\b(india|indian|modi|delhi)\b"),
+        ("484", r"\b(mexico|mexican|sheinbaum)\b"),
+        ("032", r"\b(argentina|argentine|milei|buenos aires)\b"),
+        ("036", r"\b(australia|australian|sydney|canberra)\b"),
+        ("410", r"\b(south korea|korean|seoul)\b"),
+        ("158", r"\b(taiwan|taiwanese|taipei)\b"),
+        ("380", r"\b(italy|italian|rome|meloni)\b"),
+        ("792", r"\b(turkey|turkish|erdogan|ankara)\b"),
+        ("682", r"\b(saudi arabia|saudi|riyadh)\b"),
+        ("616", r"\b(poland|polish|warsaw)\b"),
+        ("528", r"\b(netherlands|dutch|amsterdam)\b"),
+        ("862", r"\b(venezuela|venezuelan|maduro|caracas)\b"),
+    )
+)
 
 GEO_SLUGS = {
     "us", "usa", "united-states", "uk", "britain", "europe", "eu", "china",
@@ -188,6 +237,31 @@ def compute_spike_score(
     return round(score, 2)
 
 
+def is_noisy_tag(slug: str, label: str) -> bool:
+    """Return True for internal Polymarket operational tags that add UI noise."""
+    s = slug.strip().lower()
+    lbl = label.strip().lower()
+    if s in NOISY_TAG_EXACT:
+        return True
+    if any(s.startswith(prefix) for prefix in NOISY_TAG_PREFIXES):
+        return True
+    if lbl.startswith("rewards ") or lbl.startswith("earn "):
+        return True
+    return False
+
+
+def extract_countries(
+    question: str,
+    tags: list[dict[str, str]],
+    event_title: str = "",
+) -> list[str]:
+    """Extract sorted unique ISO-3166-1 numeric 3-digit country codes."""
+    tag_text = " ".join(f"{t.get('slug', '')} {t.get('label', '')}" for t in tags)
+    haystack = f"{question} {event_title} {tag_text}"
+    matched = [code for code, pattern in COUNTRY_PATTERNS if pattern.search(haystack)]
+    return sorted(set(matched))
+
+
 def normalize_tags(
     raw_tags: list[dict[str, Any]] | None,
     official_tag_map: dict[str, dict[str, str]],
@@ -207,9 +281,11 @@ def normalize_tags(
             slug = label.lower().replace(" ", "-")
         if slug in seen:
             continue
-        seen.add(slug)
         official = official_tag_map.get(slug)
         final_label = official["label"] if official else label
+        if is_noisy_tag(slug, final_label):
+            continue
+        seen.add(slug)
         kind = "geo" if slug in GEO_SLUGS else "theme"
         normalized.append({"slug": slug, "label": final_label, "kind": kind})
 
@@ -225,6 +301,10 @@ def build_market_record(
     event_tags: list[dict[str, Any]] | None,
     event_slug: str,
     official_tag_map: dict[str, dict[str, str]],
+    event_id: str = "",
+    event_title: str = "",
+    event_comment_count: int = 0,
+    event_neg_risk: bool = False,
 ) -> dict[str, Any]:
     """Transform a raw Gamma market dict into a normalized observatory record."""
     outcomes = [str(o) for o in parse_json_list(market.get("outcomes"))] or ["Yes", "No"]
@@ -237,41 +317,70 @@ def build_market_record(
     no_pct = round(max(0.0, 100.0 - yes_pct), 2)
 
     volume_24h = round(max(0.0, to_float(market.get("volume24hr") or market.get("volume24hrClob"), 0.0)), 2)
+    volume_1w = round(max(0.0, to_float(market.get("volume1wk"), 0.0)), 2)
+    volume_1m = round(max(0.0, to_float(market.get("volume1mo"), 0.0)), 2)
     volume_total = round(max(0.0, to_float(market.get("volumeNum") or market.get("volume"), 0.0)), 2)
     liquidity = round(max(0.0, to_float(market.get("liquidityNum") or market.get("liquidity"), 0.0)), 2)
     spread = compute_spread(market)
 
-    raw_delta = to_float(market.get("oneDayPriceChange"), 0.0)
-    delta_24h_pct = round(raw_delta * 100.0, 2)
+    best_bid = round(max(0.0, to_float(market.get("bestBid"), 0.0)), 4)
+    best_ask = round(max(0.0, to_float(market.get("bestAsk"), 0.0)), 4)
+    last_trade_price = round(max(0.0, to_float(market.get("lastTradePrice"), 0.0)), 4)
+
+    delta_1h_pct = round(to_float(market.get("oneHourPriceChange"), 0.0) * 100.0, 2)
+    delta_24h_pct = round(to_float(market.get("oneDayPriceChange"), 0.0) * 100.0, 2)
+    delta_1w_pct = round(to_float(market.get("oneWeekPriceChange"), 0.0) * 100.0, 2)
 
     spike_score = compute_spike_score(volume_24h, liquidity, delta_24h_pct)
     is_trending = (spike_score >= 2.5 and volume_24h >= 5000.0) or (abs(delta_24h_pct) >= 5.0 and volume_24h >= 2500.0)
 
     merged_raw_tags = list(event_tags or []) + list(market.get("tags") or [])
     category, tags = normalize_tags(merged_raw_tags, official_tag_map)
+    question = str(market.get("question") or market.get("title") or "Untitled Market").strip()
+    countries = extract_countries(question, tags, event_title)
 
     slug = str(market.get("slug") or event_slug or market.get("id") or "").strip()
     url_slug = event_slug or slug
     market_url = f"https://polymarket.com/event/{url_slug}" if url_slug else "https://polymarket.com"
 
+    comment_count = int(to_float(market.get("commentCount"), 0)) or event_comment_count
+    competitive = round(to_float(market.get("competitive"), 0.0), 4)
+    created_at = market.get("createdAt") or None
+    neg_risk = bool(market.get("negRisk") or event_neg_risk)
+
     return {
         "id": str(market.get("id") or slug),
-        "question": str(market.get("question") or market.get("title") or "Untitled Market").strip(),
+        "event_id": event_id,
+        "event_slug": event_slug or slug,
+        "event_title": event_title,
+        "question": question,
         "slug": slug,
         "url": market_url,
         "category": category,
         "tags": tags,
+        "countries": countries,
         "outcomes": outcomes[:2] if len(outcomes) >= 2 else outcomes,
         "yes_pct": yes_pct,
         "no_pct": no_pct,
         "price_source": price_source,
+        "best_bid": best_bid,
+        "best_ask": best_ask,
+        "last_trade_price": last_trade_price,
         "volume_24h": volume_24h,
+        "volume_1w": volume_1w,
+        "volume_1m": volume_1m,
         "volume_total": volume_total,
         "liquidity": liquidity,
         "spread": spread,
+        "delta_1h": delta_1h_pct,
         "delta_24h": delta_24h_pct,
+        "delta_1w": delta_1w_pct,
         "spike_score": spike_score,
         "is_trending": bool(is_trending),
+        "comment_count": comment_count,
+        "competitive": competitive,
+        "neg_risk": neg_risk,
+        "created_at": created_at,
         "end_date": market.get("endDate") or market.get("endDateIso") or None,
         "primary_token_id": primary_token_id,
         "history": [],
@@ -358,17 +467,36 @@ def collect_snapshot(
                     continue
                 event_tags = event.get("tags") if isinstance(event.get("tags"), list) else []
                 event_slug = str(event.get("slug") or "").strip()
+                event_id = str(event.get("id") or event_slug).strip()
+                event_title = str(event.get("title") or "").strip()
+                event_comments = int(to_float(event.get("commentCount"), 0))
+                event_neg_risk = bool(event.get("negRisk"))
+                event_created_at = event.get("createdAt") or None
                 markets = event.get("markets") if isinstance(event.get("markets"), list) else []
+                event_records: list[dict[str, Any]] = []
                 for market in markets:
                     if not isinstance(market, dict):
                         continue
                     if market.get("closed") is True or market.get("active") is False:
                         continue
-                    record = build_market_record(market, event_tags, event_slug, official_tag_map)
+                    record = build_market_record(
+                        market,
+                        event_tags,
+                        event_slug,
+                        official_tag_map,
+                        event_id=event_id,
+                        event_title=event_title,
+                        event_comment_count=event_comments,
+                        event_neg_risk=event_neg_risk,
+                    )
+                    if record["created_at"] is None and event_created_at is not None:
+                        record["created_at"] = event_created_at
                     if record["id"] in seen_ids:
                         continue
                     seen_ids.add(record["id"])
-                    candidates.append(record)
+                    event_records.append(record)
+                event_records.sort(key=lambda m: (m["volume_24h"], m["liquidity"]), reverse=True)
+                candidates.extend(event_records[:MAX_MARKETS_PER_EVENT])
 
         candidates.sort(key=lambda m: (m["volume_24h"], m["liquidity"]), reverse=True)
         top_markets = candidates[:MAX_MARKETS]
@@ -412,6 +540,29 @@ def collect_snapshot(
 
         sorted_tags = sorted(tag_counts.values(), key=lambda x: (-x["count"], x["label"]))
 
+        country_stats: dict[str, dict[str, Any]] = {}
+        for m in top_markets:
+            for code in m.get("countries", []):
+                if code not in country_stats:
+                    country_stats[code] = {
+                        "code": code,
+                        "count": 0,
+                        "volume_24h": 0.0,
+                        "liquidity": 0.0,
+                        "trending_count": 0,
+                    }
+                entry = country_stats[code]
+                entry["count"] += 1
+                entry["volume_24h"] = round(entry["volume_24h"] + m["volume_24h"], 2)
+                entry["liquidity"] = round(entry["liquidity"] + m["liquidity"], 2)
+                if m["is_trending"]:
+                    entry["trending_count"] += 1
+
+        sorted_countries = sorted(
+            country_stats.values(),
+            key=lambda x: (-x["volume_24h"], -x["count"], x["code"]),
+        )
+
         total_markets = len(top_markets)
         total_vol_24h = round(sum(m["volume_24h"] for m in top_markets), 2)
         total_liq = round(sum(m["liquidity"] for m in top_markets), 2)
@@ -432,6 +583,7 @@ def collect_snapshot(
                 "avg_spread": avg_spread,
             },
             "tags": sorted_tags[:30],
+            "countries": sorted_countries,
             "markets": top_markets,
         }
 

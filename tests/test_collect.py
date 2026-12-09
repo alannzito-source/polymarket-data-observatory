@@ -142,6 +142,87 @@ def test_collect_snapshot_pipeline_with_graceful_clob_degradation(tmp_path: Path
     assert snap["markets"][0]["is_trending"] is True
 
 
+def test_noisy_tags_filtered_and_countries_extracted():
+    raw_tags = [
+        {"slug": "earn-4", "label": "Earn 5%"},
+        {"slug": "parent-for-derivative", "label": "Parent For Derivative"},
+        {"slug": "rewards-20", "label": "Rewards 20, 4.5, 50"},
+        {"slug": "politics", "label": "Politics"},
+        {"slug": "brazil", "label": "Brazil"},
+    ]
+    category, tags = collect.normalize_tags(raw_tags, {})
+    slugs = [t["slug"] for t in tags]
+    assert category == "Politics"
+    assert slugs == ["politics", "brazil"]
+
+    codes = collect.extract_countries("Will Lula or Macron win in Brazil vs France?", tags)
+    assert codes == ["076", "250"]
+
+
+def test_event_diversity_cap_and_enriched_fields(tmp_path: Path):
+    many_markets = [
+        {
+            "id": f"ev1-{i}",
+            "question": f"Will US candidate {i} win?",
+            "slug": f"us-cand-{i}",
+            "outcomes": '["Yes", "No"]',
+            "outcomePrices": '["0.20", "0.80"]',
+            "bestBid": 0.19,
+            "bestAsk": 0.21,
+            "lastTradePrice": 0.20,
+            "spread": 0.02,
+            "volume24hr": 10000 - i * 100,
+            "volume1wk": 50000,
+            "volume1mo": 150000,
+            "volumeNum": 200000,
+            "liquidityNum": 5000,
+            "oneHourPriceChange": 0.015,
+            "oneDayPriceChange": 0.03,
+            "oneWeekPriceChange": -0.02,
+            "commentCount": 42,
+            "competitive": 0.91,
+            "negRisk": True,
+            "active": True,
+            "closed": False,
+        }
+        for i in range(10)
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/tags":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/events":
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "ev1",
+                        "slug": "us-2028",
+                        "title": "US 2028 Presidential Election",
+                        "tags": [{"slug": "united-states", "label": "United States"}],
+                        "markets": many_markets,
+                    }
+                ],
+            )
+        return httpx.Response(200, json={"history": []})
+
+    out_file = tmp_path / "enriched.json"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        snap = collect.collect_snapshot(output_path=out_file, client=client)
+
+    assert snap["stats"]["total_markets"] == collect.MAX_MARKETS_PER_EVENT
+    first = snap["markets"][0]
+    assert first["event_title"] == "US 2028 Presidential Election"
+    assert first["delta_1h"] == 1.5
+    assert first["delta_1w"] == -2.0
+    assert first["volume_1w"] == 50000.0
+    assert first["best_bid"] == 0.19
+    assert first["best_ask"] == 0.21
+    assert "840" in first["countries"]
+    assert snap["countries"][0]["code"] == "840"
+    assert snap["countries"][0]["count"] == collect.MAX_MARKETS_PER_EVENT
+
+
 def test_real_snapshot_integrity():
     assert SNAPSHOT_PATH.exists(), "docs/data/snapshot.json must exist"
     data = json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))

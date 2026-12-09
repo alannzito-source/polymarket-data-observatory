@@ -1,11 +1,15 @@
 <!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="pt-BR" data-theme="bloomberg" data-clean="false">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Polymarket Data Observatory — Async Statistical Terminal</title>
   <meta name="description" content="Observatório estatístico aberto e 100% somente leitura dos mercados do Polymarket. Atualização batch 3x/dia via GitHub Actions.">
   <link rel="stylesheet" href="./styles.css">
+  <script defer src="https://cdn.jsdelivr.net/npm/d3-array@3.2.4/dist/d3-array.min.js" integrity="sha384-VpKMdU+TlpggHFip46tJ/xkFUs8NFBwLqUMo3+3uiu411lU6eUQYsHVU+JFpA5ja" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/d3-geo@3.1.1/dist/d3-geo.min.js" integrity="sha384-VNiKRUXp0MmglFfqDwkfuk+Y78C3WTJShdKSaFwOacLR3UmamxHIJLBTD3BadIXD" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js" integrity="sha384-Ukv1p/xTma6P4/2bY5KzWBw+ydSpXmhCMtyciIQVDJ1RmOxtCYNMF1uXT9T63H67" crossorigin="anonymous"></script>
+  <script defer src="./app.js"></script>
 </head>
 <body>
   <div class="terminal-shell">
@@ -18,37 +22,109 @@
             <span class="badge badge-async" id="schedule-badge">ASYNC SNAPSHOT (3x/DIA)</span>
           </div>
           <p class="brand-subtitle">
-            Observatório estatístico determinístico e 100% somente leitura · Última coleta:
-            <time id="last-updated" datetime="">Aguardando primeira coleta</time>
+            <span data-i18n="subtitle_prefix">Observatório estatístico determinístico e 100% somente leitura · Última coleta:</span>
+            <time id="last-updated" datetime="">—</time>
+            <span class="sep-dot" aria-hidden="true">·</span>
+            <span data-i18n="next_update_label">Próxima:</span>
+            <span class="mono countdown-pill" id="next-update-countdown">--:--:--</span>
           </p>
         </div>
 
-        <div class="view-toggle" role="group" aria-label="Modo de visualização">
-          <button type="button" class="toggle-btn is-active" id="btn-view-cards" data-view="cards" aria-pressed="true">Cards</button>
-          <button type="button" class="toggle-btn" id="btn-view-table" data-view="table" aria-pressed="false">Tabela</button>
+        <div class="header-actions">
+          <div class="view-toggle" role="group" aria-label="Modo de visualização">
+            <button type="button" class="toggle-btn is-active" id="btn-view-cards" data-view="cards" aria-pressed="true" data-i18n="view_cards">Cards</button>
+            <button type="button" class="toggle-btn" id="btn-view-table" data-view="table" aria-pressed="false" data-i18n="view_table">Tabela</button>
+            <button type="button" class="toggle-btn" id="btn-view-compact" data-view="compact" aria-pressed="false" data-i18n="view_compact">Compacto</button>
+            <button type="button" class="toggle-btn" id="btn-view-stark" data-view="stark" aria-pressed="false" data-i18n="view_stark">Stark HUD</button>
+            <button type="button" class="toggle-btn" id="btn-view-globe" data-view="globe" aria-pressed="false" data-i18n="view_globe">Globo</button>
+          </div>
+
+          <div class="refresh-cluster">
+            <button type="button" class="action-btn action-primary" id="btn-refresh-now" title="Recarregar snapshot.json">
+              <span class="btn-icon" aria-hidden="true">↻</span>
+              <span data-i18n="btn_refresh">Atualizar</span>
+            </button>
+            <button type="button" class="action-btn action-dispatch" id="btn-actions-dispatch" title="Disparar coleta no GitHub Actions">
+              <span class="btn-icon" aria-hidden="true">⚡</span>
+              <span data-i18n="btn_actions">Coletar Agora</span>
+            </button>
+          </div>
+
+          <div class="lang-toggle" role="group" aria-label="Idioma">
+            <button type="button" class="toggle-btn is-active" id="btn-lang-pt" data-lang="pt" aria-pressed="true">PT</button>
+            <button type="button" class="toggle-btn" id="btn-lang-en" data-lang="en" aria-pressed="false">EN</button>
+          </div>
+
+          <button type="button" class="icon-btn" id="btn-settings" aria-expanded="false" aria-controls="settings-panel" title="Temas e configurações">
+            <span aria-hidden="true">⚙</span>
+          </button>
         </div>
       </div>
 
-      <section class="kpi-strip" aria-label="Indicadores globais do snapshot">
+      <section class="settings-popover" id="settings-panel" hidden aria-label="Temas e configurações">
+        <div class="settings-header">
+          <strong data-i18n="settings_title">Aparência &amp; Coleta Forçada</strong>
+          <button type="button" class="modal-close" id="btn-close-settings">×</button>
+        </div>
+
+        <div class="settings-section">
+          <span class="control-label" data-i18n="themes_label">TEMAS DO TERMINAL</span>
+          <div class="theme-grid" id="theme-grid"></div>
+        </div>
+
+        <div class="settings-section settings-row-between">
+          <div>
+            <strong class="settings-item-title" data-i18n="clean_mode_title">Modo Clean</strong>
+            <p class="settings-item-desc" data-i18n="clean_mode_desc">Oculta brilhos decorativos, subtítulos longos e compacta o cabeçalho.</p>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="toggle-clean-mode">
+            <span class="switch-slider"></span>
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <span class="control-label" data-i18n="forced_refresh_title">DISPARO FORÇADO VIA GITHUB ACTIONS</span>
+          <p class="settings-item-desc" data-i18n="forced_refresh_desc">
+            Sem token, o botão "Coletar Agora" abre o workflow no GitHub. Opcionalmente, salve um PAT (actions:write) apenas no localStorage deste navegador para disparo em 1 clique.
+          </p>
+          <div class="pat-row">
+            <input type="password" id="pat-input" placeholder="github_pat_... (opcional, localStorage)" autocomplete="off">
+            <button type="button" class="action-btn action-primary" id="btn-save-pat" data-i18n="btn_save">Salvar</button>
+            <button type="button" class="action-btn" id="btn-clear-pat" data-i18n="btn_clear">Limpar</button>
+          </div>
+          <div class="pat-footer">
+            <span class="mono pat-status" id="pat-status"></span>
+            <a href="https://github.com/alannzito-source/polymarket-data-observatory/actions/workflows/refresh.yml" target="_blank" rel="noopener noreferrer" class="ref-link" data-i18n="open_actions_link">Abrir GitHub Actions ↗</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="kpi-strip" id="kpi-strip" aria-label="Indicadores do snapshot">
         <article class="kpi-card">
-          <span class="kpi-label">Mercados Monitorados</span>
+          <span class="kpi-label" data-i18n="kpi_markets">Mercados</span>
           <strong class="kpi-value mono" id="kpi-markets">—</strong>
+          <span class="kpi-sub mono" id="kpi-markets-sub"></span>
         </article>
         <article class="kpi-card">
-          <span class="kpi-label">Volume 24h Agregado</span>
+          <span class="kpi-label" data-i18n="kpi_volume">Volume 24h</span>
           <strong class="kpi-value mono" id="kpi-volume">—</strong>
+          <span class="kpi-sub mono" id="kpi-volume-sub"></span>
         </article>
         <article class="kpi-card">
-          <span class="kpi-label">Liquidez Agregada</span>
+          <span class="kpi-label" data-i18n="kpi_liquidity">Liquidez</span>
           <strong class="kpi-value mono" id="kpi-liquidity">—</strong>
+          <span class="kpi-sub mono" id="kpi-liquidity-sub"></span>
         </article>
         <article class="kpi-card">
-          <span class="kpi-label">Trending Spikes</span>
+          <span class="kpi-label" data-i18n="kpi_trending">Trending Spikes</span>
           <strong class="kpi-value mono accent-amber" id="kpi-trending">—</strong>
+          <span class="kpi-sub mono" id="kpi-trending-sub"></span>
         </article>
         <article class="kpi-card">
-          <span class="kpi-label">Spread Médio</span>
+          <span class="kpi-label" data-i18n="kpi_spread">Spread Médio</span>
           <strong class="kpi-value mono" id="kpi-spread">—</strong>
+          <span class="kpi-sub mono" id="kpi-spread-sub"></span>
         </article>
       </section>
     </header>
@@ -56,41 +132,67 @@
     <section class="controls-bar" aria-label="Filtros e ordenação">
       <div class="controls-row">
         <label class="control-field control-search">
-          <span class="control-label">BUSCA</span>
-          <input type="search" id="search-input" placeholder="Filtrar por pergunta, categoria ou tag..." autocomplete="off">
+          <span class="control-label" data-i18n="filter_search_label">BUSCA</span>
+          <input type="search" id="search-input" placeholder="Filtrar por pergunta, evento, país ou tag..." autocomplete="off">
         </label>
 
         <label class="control-field">
-          <span class="control-label">ORDENAR POR</span>
+          <span class="control-label" data-i18n="filter_sort_label">ORDENAR POR</span>
           <select id="sort-select">
-            <option value="trending">Trending / Spikes</option>
-            <option value="volume_24h">Volume 24h</option>
-            <option value="liquidity">Liquidez</option>
-            <option value="spread">Maior Spread</option>
-            <option value="recent">Recentes (Encerramento)</option>
+            <option value="trending" data-i18n="sort_trending">Trending / Spikes</option>
+            <option value="volume_24h" data-i18n="sort_volume">Volume 24h</option>
+            <option value="liquidity" data-i18n="sort_liquidity">Liquidez</option>
+            <option value="spread" data-i18n="sort_spread">Maior Spread</option>
+            <option value="delta_24h" data-i18n="sort_delta">Maior Variação 24h</option>
+            <option value="recent" data-i18n="sort_recent">Recentes (Encerramento)</option>
           </select>
         </label>
 
         <label class="control-field">
-          <span class="control-label">LIQUIDEZ MÍNIMA</span>
+          <span class="control-label" data-i18n="filter_liq_label">LIQUIDEZ MÍN.</span>
           <select id="liquidity-select">
-            <option value="0">Todas</option>
+            <option value="0" data-i18n="liq_all">Todas</option>
             <option value="1000">$1k+</option>
             <option value="10000">$10k+</option>
             <option value="50000">$50k+</option>
             <option value="100000">$100k+</option>
           </select>
         </label>
+
+        <label class="control-field">
+          <span class="control-label" data-i18n="filter_prob_label">FAIXA YES %</span>
+          <select id="prob-select">
+            <option value="all" data-i18n="prob_all">Todas</option>
+            <option value="uncertain" data-i18n="prob_uncertain">Incerto (35–65%)</option>
+            <option value="favorite" data-i18n="prob_favorite">Favorito (≥70%)</option>
+            <option value="longshot" data-i18n="prob_longshot">Azarão (≤30%)</option>
+          </select>
+        </label>
       </div>
 
-      <div class="chips-bar" id="tag-chips" role="group" aria-label="Filtro por tema ou região"></div>
+      <div class="quick-filters-row">
+        <div class="quick-pills">
+          <button type="button" class="chip" id="btn-filter-trending" data-i18n="pill_trending">🔥 Apenas Trending</button>
+          <button type="button" class="chip" id="btn-filter-history" data-i18n="pill_history">📈 Com Série Histórica</button>
+          <button type="button" class="chip chip-country" id="active-country-pill" hidden></button>
+        </div>
+      </div>
+
+      <div class="chips-bar" id="tag-chips" role="group" aria-label="Filtro por tema"></div>
     </section>
 
     <main class="main-content">
       <div class="status-banner" id="status-banner" hidden></div>
+
       <div class="results-meta">
-        <span class="mono" id="results-count">0 mercados exibidos</span>
-        <span class="meta-hint">Clique em um mercado para abrir a série histórica e métricas detalhadas</span>
+        <div class="results-left">
+          <span class="mono" id="results-count">0 mercados exibidos</span>
+          <span class="meta-hint" id="results-hint" data-i18n="results_hint">Clique em um mercado para abrir a série histórica e métricas</span>
+        </div>
+        <div class="export-group">
+          <button type="button" class="action-btn" id="btn-export-json" data-i18n="export_json">⬇ Export JSON</button>
+          <button type="button" class="action-btn" id="btn-export-csv" data-i18n="export_csv">⬇ Export CSV</button>
+        </div>
       </div>
 
       <section id="cards-container" class="cards-grid" aria-label="Lista de mercados em cards"></section>
@@ -99,30 +201,35 @@
         <table class="market-table">
           <thead>
             <tr>
-              <th>Mercado</th>
-              <th>Categoria</th>
-              <th class="num">YES %</th>
-              <th class="num">Delta 24h</th>
-              <th class="num">Volume 24h</th>
-              <th class="num">Liquidez</th>
-              <th class="num">Spread</th>
-              <th class="num">Spike</th>
+              <th data-i18n="th_market">Mercado</th>
+              <th data-i18n="th_category">Categoria</th>
+              <th class="num" data-sort-col="yes_pct">YES %</th>
+              <th class="num" data-sort-col="delta_24h">Delta 24h</th>
+              <th class="num" data-sort-col="volume_24h">Volume 24h</th>
+              <th class="num" data-sort-col="liquidity">Liquidez</th>
+              <th class="num" data-sort-col="spread">Spread</th>
+              <th class="num" data-sort-col="trending">Spike</th>
             </tr>
           </thead>
           <tbody id="table-body"></tbody>
         </table>
       </section>
+
+      <section id="compact-container" class="compact-list" hidden aria-label="Lista compacta de mercados"></section>
+
+      <section id="stark-container" class="stark-deck" hidden aria-label="Stark HUD Analytics"></section>
+
+      <section id="globe-container" class="globe-layout" hidden aria-label="Globo interativo por país"></section>
     </main>
 
     <footer class="footer">
-      <p>
-        <strong>Aviso de Transparência:</strong> Projeto educacional e estatístico <strong>100% somente leitura</strong> (zero operação financeira, zero carteira, zero LLM).
-        Dados públicos via Gamma &amp; CLOB APIs do Polymarket em ciclos batch 3x/dia.
+      <p data-i18n="footer_disclaimer">
+        Aviso de Transparência: Projeto educacional e estatístico 100% somente leitura (zero operação financeira, zero carteira, zero LLM). Dados públicos via Gamma &amp; CLOB APIs do Polymarket em ciclos batch 3x/dia.
       </p>
       <div class="footer-links">
-        <a href="https://github.com/alannzito-source/polymarket-data-observatory" target="_blank" rel="noopener noreferrer">Repositório no GitHub</a>
+        <a href="https://github.com/alannzito-source/polymarket-data-observatory" target="_blank" rel="noopener noreferrer" data-i18n="footer_repo">Repositório no GitHub</a>
         <span aria-hidden="true">·</span>
-        <a href="https://github.com/alannzito-source/polymarket-data-observatory#chamada-aberta--a-miss%C3%A3o-do-tempo-real-roadmap" target="_blank" rel="noopener noreferrer">Missão Real-Time (Roadmap &amp; PRs)</a>
+        <a href="https://github.com/alannzito-source/polymarket-data-observatory#5-chamada-aberta--a-miss%C3%A3o-do-tempo-real-roadmap" target="_blank" rel="noopener noreferrer" data-i18n="footer_roadmap">Missão Real-Time (Roadmap &amp; PRs)</a>
       </div>
     </footer>
   </div>
@@ -139,7 +246,7 @@
 
       <div class="modal-chart-section">
         <div class="chart-header">
-          <span class="control-label">HISTÓRICO DE PROBABILIDADE YES (%)</span>
+          <span class="control-label" data-i18n="modal_chart_title">HISTÓRICO DE PROBABILIDADE YES (%)</span>
           <span class="mono chart-note" id="chart-note"></span>
         </div>
         <div class="chart-box" id="chart-box"></div>
@@ -153,11 +260,9 @@
 
       <div class="modal-footer">
         <span class="mono modal-id" id="modal-market-id"></span>
-        <a class="ref-link" id="modal-ref-link" href="https://polymarket.com" target="_blank" rel="noopener noreferrer">Abrir referência no Polymarket ↗</a>
+        <a class="ref-link" id="modal-ref-link" href="https://polymarket.com" target="_blank" rel="noopener noreferrer" data-i18n="modal_open_ref">Abrir referência no Polymarket ↗</a>
       </div>
     </div>
   </div>
-
-  <script src="./app.js" defer></script>
 </body>
 </html>
